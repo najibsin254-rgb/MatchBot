@@ -1,3 +1,11 @@
 # Match Pair Bot
-Auto-plays the hex "Match pair" game: finds the one identical pair, taps both tiles, taps NEXT/PLAY.
-Android 11+ (API 30). Push to GitHub; Actions builds app-debug.apk (artifact "MatchPairBot-apk").
+Auto-plays the hex "Match pair" game: finds the one identical pair, taps ONE tile of it, taps NEXT/PLAY.
+Android 11+ (API 30).
+
+## Build
+1. Upload ALL of these files/folders to a GitHub repo (keep the folder structure).
+2. The workflow is in `.github/workflows/build.yml` (hidden folder on phones).
+   If your uploader skips hidden folders, create that file by hand in GitHub
+   (Add file > Create new file, name it `.github/workflows/build.yml`) and paste
+   the contents of `build.yml.txt`.
+3. Actions builds `app-debug.apk` (artifact "MatchPairBot-apk").
