@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Match Pair Bot</string>
+    <string name="service_desc">Reads the screen to find the matching pair in the Match pair game and taps it, then taps NEXT / PLAY.</string>
+</resources>
