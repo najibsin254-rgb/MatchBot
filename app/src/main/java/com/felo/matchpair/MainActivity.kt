@@ -7,11 +7,16 @@ import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var botSwitch: Switch
+    private lateinit var bubbleSwitch: Switch
+    private var updating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,22 +32,43 @@ class MainActivity : Activity() {
         title.textSize = 26f
         root.addView(title)
 
-        val info = TextView(this)
-        info.textSize = 15f
-        info.setPadding(0, pad, 0, pad)
-        info.text = "1. Tap the button below and turn on \"Match Pair Bot\" in Accessibility.\n\n" +
-            "2. Open the Match pair game. A small round bubble (OFF) appears on screen.\n\n" +
-            "3. Tap the bubble to turn it ON. It finds the one identical pair, taps one of the two tiles, " +
-            "and taps NEXT / PLAY when they appear. Tap the bubble again to stop. " +
-            "You can drag the bubble anywhere.\n\n" +
-            "If Android blocks the switch (restricted setting): App info > top-right menu > " +
-            "Allow restricted settings, then try again."
-        root.addView(info)
-
         status = TextView(this)
-        status.textSize = 16f
-        status.setPadding(0, 0, 0, pad)
+        status.textSize = 15f
+        status.setPadding(0, pad / 2, 0, pad)
         root.addView(status)
+
+        botSwitch = Switch(this)
+        botSwitch.text = "Bot ON / OFF"
+        botSwitch.textSize = 20f
+        botSwitch.setPadding(0, pad / 2, 0, pad / 2)
+        botSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updating) {
+                val s = PairService.instance
+                if (s == null) {
+                    Toast.makeText(this, "Turn on the accessibility service first.", Toast.LENGTH_LONG).show()
+                    refresh()
+                } else {
+                    s.setRunning(checked)
+                }
+            }
+        }
+        root.addView(botSwitch)
+
+        bubbleSwitch = Switch(this)
+        bubbleSwitch.text = "Show floating bubble"
+        bubbleSwitch.textSize = 18f
+        bubbleSwitch.setPadding(0, pad / 2, 0, pad)
+        bubbleSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updating) {
+                val s = PairService.instance
+                if (s == null) {
+                    getSharedPreferences("mp", MODE_PRIVATE).edit().putBoolean("bubble", checked).apply()
+                } else {
+                    s.setBubbleVisible(checked)
+                }
+            }
+        }
+        root.addView(bubbleSwitch)
 
         val btn = Button(this)
         btn.text = "Open Accessibility settings"
@@ -51,16 +77,37 @@ class MainActivity : Activity() {
         }
         root.addView(btn)
 
+        val info = TextView(this)
+        info.textSize = 14f
+        info.setPadding(0, pad, 0, 0)
+        info.text = "How to use: switch the bot ON here (or tap the bubble), then open the game. " +
+            "It taps one tile of the matching pair, then NEXT / PLAY. " +
+            "If a tap does not clear the board it retries with the other tile, then both.\n\n" +
+            "Bubble: tap = ON/OFF, drag = move, long press = hide (bring it back with the switch above). " +
+            "Under ON it shows what it sees: tile count with ? = not sure yet, * = tapped, btn = button.\n\n" +
+            "If Android blocks the accessibility switch: App info > top-right menu > Allow restricted settings."
+        root.addView(info)
+
         setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        val enabled = Settings.Secure.getString(
+        refresh()
+    }
+
+    private fun refresh() {
+        val enabledList = Settings.Secure.getString(
             contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         )
-        val on = enabled != null && enabled.contains(packageName)
-        status.text = if (on) "Service: enabled. Open the game and tap the bubble." else "Service: not enabled yet."
+        val enabled = enabledList != null && enabledList.contains(packageName)
+        val s = PairService.instance
+        updating = true
+        botSwitch.isChecked = s != null && s.isRunning()
+        bubbleSwitch.isChecked = s?.isBubbleVisible()
+            ?: getSharedPreferences("mp", MODE_PRIVATE).getBoolean("bubble", true)
+        updating = false
+        status.text = if (enabled) "Service: enabled" else "Service: not enabled yet (use the button below)"
     }
 }

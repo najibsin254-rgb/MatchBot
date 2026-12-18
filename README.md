@@ -9,3 +9,6 @@ Android 11+ (API 30).
    (Add file > Create new file, name it `.github/workflows/build.yml`) and paste
    the contents of `build.yml.txt`.
 3. Actions builds `app-debug.apk` (artifact "MatchPairBot-apk").
+
+## Use
+Bot ON/OFF and bubble show/hide switches are in the app. Bubble: tap = ON/OFF, drag = move, long press = hide.

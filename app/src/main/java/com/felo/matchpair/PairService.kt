@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
+import android.widget.Toast
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -27,11 +28,13 @@ class PairService : AccessibilityService() {
     companion object {
         @Volatile
         var instance: PairService? = null
-        private const val POLL_MS = 700L
+        private const val MIN_INTERVAL_MS = 330L   // Android limits screenshots to about 3 per second
+        private const val RETRY_MS = 1300L         // board still there this long after a tap -> tap again
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val prefs by lazy { getSharedPreferences("mp", MODE_PRIVATE) }
 
     private var windowManager: WindowManager? = null
     private var bubble: TextView? = null
@@ -42,19 +45,27 @@ class PairService : AccessibilityService() {
     @Volatile
     private var busy = false
 
-    // state below is only touched from the worker thread (or reset while stopped)
+    @Volatile
+    private var captureStart = 0L
+
+    @Volatile
+    private var status = ""
+
+    // worker-thread state
+    private var fullBuf = IntArray(0)
     private var candKey: String? = null
     private var candSig: FloatArray? = null
     private var lastActKey: String? = null
     private var lastActSig: FloatArray? = null
     private var lastActTime = 0L
+    private var attempt = 0
     private var btnSeen = 0
     private var lastBtnTime = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        addBubble()
+        if (prefs.getBoolean("bubble", true)) addBubble()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -74,18 +85,34 @@ class PairService : AccessibilityService() {
         super.onDestroy()
     }
 
+    // ----------------------------------------------- controls (used by the app)
+
+    fun isRunning(): Boolean = running
+
+    fun setRunning(on: Boolean) {
+        if (on) startBot() else stopBot()
+    }
+
+    fun isBubbleVisible(): Boolean = bubble != null
+
+    fun setBubbleVisible(visible: Boolean) {
+        prefs.edit().putBoolean("bubble", visible).apply()
+        if (visible) addBubble() else removeBubble()
+    }
+
     // ------------------------------------------------------------ bubble
 
     private fun addBubble() {
+        if (bubble != null) return
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager = wm
         val dm = resources.displayMetrics
-        val size = (52 * dm.density).toInt()
+        val size = (46 * dm.density).toInt()
 
         val tv = TextView(this)
         tv.text = "OFF"
         tv.setTextColor(Color.WHITE)
-        tv.textSize = 12f
+        tv.textSize = 11f
         tv.gravity = Gravity.CENTER
 
         val lp = WindowManager.LayoutParams(
@@ -98,7 +125,7 @@ class PairService : AccessibilityService() {
         )
         lp.gravity = Gravity.TOP or Gravity.START
         lp.x = 0
-        lp.y = (dm.heightPixels * 0.45f).toInt()
+        lp.y = (dm.heightPixels * 0.20f).toInt()
 
         tv.setOnTouchListener(object : View.OnTouchListener {
             var sx = 0f
@@ -126,7 +153,13 @@ class PairService : AccessibilityService() {
                         }
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) toggle()
+                        if (!moved) {
+                            if (e.eventTime - e.downTime >= 600L) {
+                                main.post { hideByLongPress() }
+                            } else {
+                                toggle()
+                            }
+                        }
                     }
                 }
                 return true
@@ -140,13 +173,18 @@ class PairService : AccessibilityService() {
 
     private fun removeBubble() {
         val v = bubble
+        bubble = null
         if (v != null) {
             try {
                 windowManager?.removeView(v)
             } catch (e: Exception) {
             }
         }
-        bubble = null
+    }
+
+    private fun hideByLongPress() {
+        setBubbleVisible(false)
+        Toast.makeText(this, "Bubble hidden. Show it again in the Match Pair Bot app.", Toast.LENGTH_LONG).show()
     }
 
     private fun paintBubble() {
@@ -155,7 +193,15 @@ class PairService : AccessibilityService() {
         bg.shape = GradientDrawable.OVAL
         bg.setColor(if (running) Color.parseColor("#E61B5E20") else Color.parseColor("#E6B71C1C"))
         tv.background = bg
-        tv.text = if (running) "ON" else "OFF"
+        val st = status
+        tv.text = if (running) (if (st.isEmpty()) "ON" else "ON\n" + st) else "OFF"
+    }
+
+    private fun setStatus(s: String) {
+        if (s != status) {
+            status = s
+            main.post { paintBubble() }
+        }
     }
 
     private fun toggle() {
@@ -170,8 +216,10 @@ class PairService : AccessibilityService() {
         lastActKey = null
         lastActSig = null
         lastActTime = 0L
+        attempt = 0
         btnSeen = 0
         lastBtnTime = 0L
+        status = ""
         running = true
         paintBubble()
         main.removeCallbacks(tick)
@@ -187,11 +235,14 @@ class PairService : AccessibilityService() {
     private val tick: Runnable = object : Runnable {
         override fun run() {
             if (!running) return
-            if (!busy) {
+            val now = SystemClock.elapsedRealtime()
+            if (busy && now - captureStart > 2500L) busy = false // lost callback watchdog
+            if (!busy && now - captureStart >= MIN_INTERVAL_MS) {
                 busy = true
+                captureStart = now
                 capture()
             }
-            main.postDelayed(this, POLL_MS)
+            main.postDelayed(this, 60L)
         }
     }
 
@@ -225,12 +276,12 @@ class PairService : AccessibilityService() {
             if (bmp == null) return
             val fw = bmp.width
             val fh = bmp.height
-            val full = IntArray(fw * fh)
-            bmp.getPixels(full, 0, fw, 0, 0, fw, fh)
+            if (fullBuf.size != fw * fh) fullBuf = IntArray(fw * fh)
+            bmp.getPixels(fullBuf, 0, fw, 0, 0, fw, fh)
             bmp.recycle()
             val tw = Detector.W
             val th = fh * tw / fw
-            val px = Detector.downscale(full, fw, fh, tw, th)
+            val px = Detector.downscale(fullBuf, fw, fh, tw, th)
             val scale = fw / tw.toFloat()
             val found = Detector.analyze(px, tw, th)
             decide(found, scale)
@@ -244,37 +295,68 @@ class PairService : AccessibilityService() {
     private fun decide(f: Detector.Found?, scale: Float) {
         if (!running) return
         val now = SystemClock.elapsedRealtime()
+
         if (f == null) {
             candKey = null
             candSig = null
             btnSeen = 0
+            setStatus("")
             return
         }
+
+        if (f.kind == Detector.UNSURE) {
+            candKey = null
+            candSig = null
+            btnSeen = 0
+            setStatus("" + f.tiles + "?")
+            return
+        }
+
         if (f.kind == Detector.PAIR) {
             btnSeen = 0
             val cs = candSig
             val stable = f.key == candKey && cs != null && Detector.rms(f.sig, cs) < 12f
             candKey = f.key
             candSig = f.sig
-            if (!stable) return // need the same board in two polls in a row
 
             val ls = lastActSig
             val sameBoard = f.key == lastActKey && ls != null && Detector.rms(f.sig, ls) < 12f
-            if (sameBoard && now - lastActTime < 5000L) return // waiting for the next round
+            if (sameBoard) {
+                if (now - lastActTime < RETRY_MS) return // give the tap time to work
+                attempt++                                  // the tap did not work: try something else
+            } else {
+                if (!f.immediate && !stable) return        // not sure yet: wait for a second look
+                attempt = 0
+            }
 
             lastActKey = f.key
             lastActSig = f.sig
             lastActTime = now
-            tapOne(f.x1 * scale, f.y1 * scale) // only one tile of the pair
-        } else {
-            candKey = null
-            candSig = null
-            btnSeen++
-            if (btnSeen < 2 || now - lastBtnTime < 2500L) return
-            btnSeen = 0
-            lastBtnTime = now
-            tapOne(f.x1 * scale, f.y1 * scale)
+            val x1 = f.x1 * scale
+            val y1 = f.y1 * scale
+            val x2 = f.x2 * scale
+            val y2 = f.y2 * scale
+            // 1st try: one tile. If that does not clear the board: the other tile, then both tiles.
+            when (attempt % 3) {
+                0 -> tapOne(x1, y1)
+                1 -> tapOne(x2, y2)
+                else -> tapTwo(x1, y1, x2, y2)
+            }
+            setStatus("" + f.tiles + "*")
+            return
         }
+
+        // button (PLAY / NEXT)
+        candKey = null
+        candSig = null
+        btnSeen++
+        setStatus("btn")
+        if (now - lastBtnTime < 1500L) return
+        val big = f.x2 >= Detector.W * 0.55f
+        if (!big && btnSeen < 2) return
+        btnSeen = 0
+        lastBtnTime = now
+        tapOne(f.x1 * scale, f.y1 * scale)
     }
 
     // ------------------------------------------------------------- taps
@@ -285,8 +367,8 @@ class PairService : AccessibilityService() {
         val p2 = Path()
         p2.moveTo(x2, y2)
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 60L))
-            .addStroke(GestureDescription.StrokeDescription(p2, 240L, 60L))
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 50L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 160L, 50L))
             .build()
         main.post { dispatchGesture(g, null, null) }
     }
@@ -295,7 +377,7 @@ class PairService : AccessibilityService() {
         val p = Path()
         p.moveTo(x, y)
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0L, 60L))
+            .addStroke(GestureDescription.StrokeDescription(p, 0L, 50L))
             .build()
         main.post { dispatchGesture(g, null, null) }
     }

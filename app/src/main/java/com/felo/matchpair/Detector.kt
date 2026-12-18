@@ -14,6 +14,7 @@ object Detector {
     const val W = 360
     const val PAIR = 1
     const val BUTTON = 2
+    const val UNSURE = 3 // a board is on screen but no confident pair (animation / selected state)
 
     class Found(
         val kind: Int,
@@ -22,7 +23,9 @@ object Detector {
         val x2: Float,
         val y2: Float,
         val key: String,
-        val sig: FloatArray
+        val sig: FloatArray,
+        val immediate: Boolean,
+        val tiles: Int
     )
 
     private class Comp(val x: Int, val y: Int, val w: Int, val h: Int, val area: Int)
@@ -101,16 +104,24 @@ object Detector {
         val tiles = cand.filter { abs(it.w - mw) < mw * 0.25f && abs(it.h - mh) < mh * 0.25f }
         if (tiles.size < 6) return null
 
-        val ds = ArrayList<FloatArray>()
-        for (t in tiles) ds.add(descriptor(px, w, h, t))
+        val n = tiles.size
+        // 9 descriptors per tile (centre shifted by -1..+1 px) so 1px rounding differences don't matter
+        val ds = ArrayList<Array<FloatArray>>()
+        for (t in tiles) {
+            ds.add(Array(9) { k -> descriptor(px, w, h, t, (k % 3) - 1, (k / 3) - 1) })
+        }
 
         var best = Float.MAX_VALUE
         var second = Float.MAX_VALUE
         var bi = -1
         var bj = -1
-        for (i in 0 until tiles.size) {
-            for (j in i + 1 until tiles.size) {
-                val d = rms(ds[i], ds[j])
+        for (i in 0 until n) {
+            for (j in i + 1 until n) {
+                var d = Float.MAX_VALUE
+                for (k in 0 until 9) {
+                    val v = rms(ds[i][4], ds[j][k])
+                    if (v < d) d = v
+                }
                 if (d < best) {
                     second = best
                     best = d
@@ -122,8 +133,10 @@ object Detector {
             }
         }
         if (bi < 0) return null
-        if (best > 22f) return null            // no convincing duplicate (animation / selected state)
-        if (best / second > 0.6f) return null  // not clearly the only pair
+        val ratio = if (second > 0f) best / second else 1f
+        val confident = best < 18f && ratio < 0.5f
+        if (!confident) return Found(UNSURE, 0f, 0f, 0f, 0f, "", FloatArray(0), false, n)
+        val immediate = best < 12f && ratio < 0.4f && second > 18f
 
         val a = tiles[bi]
         val b = tiles[bj]
@@ -131,14 +144,14 @@ object Detector {
         val ay = a.y + a.h / 2f
         val bx = b.x + b.w / 2f
         val by = b.y + b.h / 2f
-        val key = "" + tiles.size + ":" + (ax / 6).toInt() + "," + (ay / 6).toInt() + "-" +
+        val key = "" + n + ":" + (ax / 6).toInt() + "," + (ay / 6).toInt() + "-" +
             (bx / 6).toInt() + "," + (by / 6).toInt()
-        return Found(PAIR, ax, ay, bx, by, key, ds[bi])
+        return Found(PAIR, ax, ay, bx, by, key, ds[bi][4], immediate, n)
     }
 
-    private fun descriptor(px: IntArray, w: Int, h: Int, t: Comp): FloatArray {
-        val cx = t.x + t.w / 2
-        val cy = t.y + t.h / 2
+    private fun descriptor(px: IntArray, w: Int, h: Int, t: Comp, dx: Int, dy: Int): FloatArray {
+        val cx = t.x + t.w / 2 + dx
+        val cy = t.y + t.h / 2 + dy
         val r = (min(t.w, t.h) * 0.30f).toInt()
         val side = 2 * r
         val out = FloatArray(20 * 20 * 3)
@@ -203,7 +216,7 @@ object Detector {
         if (best == null) return null
         val cx = best.x + best.w / 2f
         val cy = best.y + best.h / 2f
-        return Found(BUTTON, cx, cy, 0f, 0f, "btn", FloatArray(0))
+        return Found(BUTTON, cx, cy, best.w.toFloat(), 0f, "btn", FloatArray(0), false, 0)
     }
 
     // ------------------------------------------------------------ helpers
