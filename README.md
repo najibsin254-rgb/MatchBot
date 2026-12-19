@@ -17,3 +17,5 @@ Bot ON/OFF and bubble show/hide switches are in the app. Bubble: tap = ON/OFF, d
 - Handles several identical pairs on screen ("2 pairs remaining"): taps the most certain one, then the next.
 - Faster: shorter waits, quicker polling, shorter taps (screenshots are capped by Android at ~3/sec).
 - Screen stays on while the bot is ON (invisible 1px overlay with keep-screen-on; no extra permission).
+- Full automation: counts finished levels (win screens). After N levels (default 20, set in the app, 0 = off) it taps Pause, Save and Exit, waits for the reward-app home screen, taps the Match pair card and keeps playing (PLAY/NEXT as before). The count starts at 0 when the bot is switched ON, so switch it ON at the start of a fresh 20-level session.
+- Tap positions (pause button, Match pair card) are fractions of the screen measured from the screen recording; the Save and Exit button is detected on screen.

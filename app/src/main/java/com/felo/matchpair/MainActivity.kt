@@ -4,8 +4,12 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
@@ -70,6 +74,24 @@ class MainActivity : Activity() {
         }
         root.addView(bubbleSwitch)
 
+        val lvlLabel = TextView(this)
+        lvlLabel.textSize = 15f
+        lvlLabel.text = "Levels per session, then Pause > Save and Exit > open the game again (0 = off):"
+        root.addView(lvlLabel)
+
+        val lvl = EditText(this)
+        lvl.inputType = InputType.TYPE_CLASS_NUMBER
+        lvl.setText(getSharedPreferences("mp", MODE_PRIVATE).getInt("levels", 20).toString())
+        lvl.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val v = s.toString().toIntOrNull() ?: return
+                getSharedPreferences("mp", MODE_PRIVATE).edit().putInt("levels", v.coerceIn(0, 999)).apply()
+            }
+        })
+        root.addView(lvl)
+
         val btn = Button(this)
         btn.text = "Open Accessibility settings"
         btn.setOnClickListener {
@@ -81,7 +103,9 @@ class MainActivity : Activity() {
         info.textSize = 14f
         info.setPadding(0, pad, 0, 0)
         info.text = "How to use: switch the bot ON here (or tap the bubble), then open the game. " +
-            "It taps one tile of the matching pair, then NEXT / PLAY. " +
+            "It taps one tile of the matching pair, then NEXT / PLAY. After the number of levels above it " +
+            "opens Pause > Save and Exit, goes back to the Match pair card on the reward-app home screen and starts again. " +
+            "The level count starts at 0 when you switch the bot ON. " +
             "If a tap does not clear the board it retries with the other tile, then both.\n\n" +
             "Bubble: tap = ON/OFF, drag = move, long press = hide (bring it back with the switch above). " +
             "Under ON it shows what it sees: tile count with ? = not sure yet, * = tapped, btn = button.\n\n" +

@@ -29,6 +29,9 @@ class PairService : AccessibilityService() {
         @Volatile
         var instance: PairService? = null
         private const val MIN_INTERVAL_MS = 335L   // Android limits screenshots to about 3 per second
+        // screen positions (fractions of the screen) measured from the recording
+        private const val PAUSE_X = 0.09f
+        private const val PAUSE_Y = 0.07f
         private const val RETRY_MS = 900L         // board still there this long after a tap -> tap again
     }
 
@@ -62,6 +65,15 @@ class PairService : AccessibilityService() {
     private var attempt = 0
     private var btnSeen = 0
     private var lastBtnTime = 0L
+
+    // auto cycle: play N levels -> pause -> Save and Exit -> open the game again
+    private var levels = 0
+    private var winCounted = false
+    private var noWin = 0
+    private var phase = 0 // 0 playing, 1 wait for next board, 2 pause tapped, 3 Save and Exit tapped, 4 on home, 5 game card tapped
+    private var phaseTime = 0L
+    private var homeSeen = 0
+    private var cardTry = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -253,6 +265,12 @@ class PairService : AccessibilityService() {
         attempt = 0
         btnSeen = 0
         lastBtnTime = 0L
+        levels = 0
+        winCounted = false
+        noWin = 0
+        phase = 0
+        homeSeen = 0
+        cardTry = 0
         status = ""
         running = true
         keepAwake(true)
@@ -320,7 +338,8 @@ class PairService : AccessibilityService() {
             val px = Detector.downscale(fullBuf, fw, fh, tw, th)
             val scale = fw / tw.toFloat()
             val found = Detector.analyze(px, tw, th)
-            decide(found, scale)
+            val sc = Detector.screen(px, tw, th)
+            decide(found, scale, sc, fw.toFloat(), fh.toFloat())
         } catch (e: Throwable) {
             // ignore this frame
         } finally {
@@ -328,9 +347,33 @@ class PairService : AccessibilityService() {
         }
     }
 
-    private fun decide(f: Detector.Found?, scale: Float) {
+    private fun decide(f: Detector.Found?, scale: Float, sc: Detector.Screen, fw: Float, fh: Float) {
         if (!running) return
         val now = SystemClock.elapsedRealtime()
+        val target = prefs.getInt("levels", 20)
+
+        if (sc.win) noWin = 0 else {
+            noWin++
+            if (noWin >= 2) winCounted = false
+        }
+
+        // reward-app home screen while the bot is ON: go back into the game
+        if (phase == 0 && target > 0) {
+            if (sc.home) {
+                homeSeen++
+                if (homeSeen >= 3) {
+                    phase = 4
+                    phaseTime = now
+                }
+            } else {
+                homeSeen = 0
+            }
+        }
+
+        if (phase != 0) {
+            runCycle(sc, scale, fw, fh, now)
+            return
+        }
 
         if (f == null) {
             candKey = null
@@ -344,7 +387,7 @@ class PairService : AccessibilityService() {
             candKey = null
             candSig = null
             btnSeen = 0
-            setStatus("" + f.tiles + "?")
+            setStatus("" + levels + ":" + f.tiles + "?")
             return
         }
 
@@ -378,7 +421,7 @@ class PairService : AccessibilityService() {
                 1 -> tapOne(x2, y2)
                 else -> tapTwo(x1, y1, x2, y2)
             }
-            setStatus("" + f.tiles + "*")
+            setStatus("" + levels + ":" + f.tiles + "*")
             return
         }
 
@@ -393,6 +436,82 @@ class PairService : AccessibilityService() {
         btnSeen = 0
         lastBtnTime = now
         tapOne(f.x1 * scale, f.y1 * scale)
+        if (sc.win && !winCounted) {
+            winCounted = true
+            levels++
+            setStatus("L" + levels)
+            if (target > 0 && levels >= target) {
+                phase = 1
+                phaseTime = now
+            }
+        }
+    }
+
+    /** The exit-and-relaunch routine. Runs instead of the normal logic while phase != 0. */
+    private fun runCycle(sc: Detector.Screen, scale: Float, fw: Float, fh: Float, now: Long) {
+        candKey = null
+        candSig = null
+        lastActKey = null
+        lastActSig = null
+        setStatus("p" + phase)
+        when (phase) {
+            1 -> { // 20th level done, next board is loading: open the pause menu
+                if (sc.home) {
+                    phase = 4
+                    phaseTime = now
+                } else if (!sc.win && now - phaseTime > 1600L) {
+                    tapOne(PAUSE_X * fw, PAUSE_Y * fh)
+                    phase = 2
+                    phaseTime = now
+                }
+            }
+            2 -> { // waiting for the pause menu
+                if (sc.home) {
+                    phase = 4
+                    phaseTime = now
+                } else if (sc.pause) {
+                    tapOne(sc.saveX * scale, sc.saveY * scale)
+                    phase = 3
+                    phaseTime = now
+                } else if (now - phaseTime > 2200L) {
+                    tapOne(PAUSE_X * fw, PAUSE_Y * fh)
+                    phaseTime = now
+                }
+            }
+            3 -> { // Save and Exit tapped, waiting for the home screen
+                if (sc.home) {
+                    phase = 4
+                    phaseTime = now
+                } else if (sc.pause && now - phaseTime > 2000L) {
+                    tapOne(sc.saveX * scale, sc.saveY * scale)
+                    phaseTime = now
+                } else if (!sc.pause && now - phaseTime > 9000L) {
+                    phase = 1
+                    phaseTime = now - 1600L
+                }
+            }
+            4 -> { // on the home screen: tap the Match pair card (then the Recent Games icon as backup)
+                if (sc.home && now - phaseTime > 1200L) {
+                    if (cardTry % 2 == 0) tapOne(0.50f * fw, 0.58f * fh) else tapOne(0.14f * fw, 0.365f * fh)
+                    cardTry++
+                    phase = 5
+                    phaseTime = now
+                }
+            }
+            5 -> { // waiting for the game to open
+                if (!sc.home) {
+                    levels = 0
+                    winCounted = false
+                    cardTry = 0
+                    btnSeen = 0
+                    lastBtnTime = 0L
+                    phase = 0
+                } else if (now - phaseTime > 4000L) {
+                    phase = 4
+                    phaseTime = now - 1200L
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------- taps

@@ -36,6 +36,56 @@ object Detector {
         return findButton(px, w, h)
     }
 
+    /** What kind of screen this is: reward-app home, WIN screen, or the pause menu (Save and Exit). */
+    class Screen(
+        val home: Boolean,
+        val win: Boolean,
+        val pause: Boolean,
+        val saveX: Float,
+        val saveY: Float
+    )
+
+    fun screen(px: IntArray, w: Int, h: Int): Screen {
+        var white = 0
+        var brown = 0
+        var pink = 0
+        for (c in px) {
+            val r = (c shr 16) and 255
+            val g = (c shr 8) and 255
+            val b = c and 255
+            if (r > 238 && g > 238 && b > 238) white++
+            if (r > 90 && r < 235 && r - g > 18 && g - b > 12 && r - b > 45) brown++
+            if (r > 190 && g < 110 && b > 50 && b < 160 && r - g > 110) pink++
+        }
+        val total = (w * h).toFloat()
+        val home = white > 0.20f * total && brown < 0.25f * total
+        val win = pink > 0.025f * total
+        if (home || win) return Screen(home, win, false, 0f, 0f)
+
+        // pause menu: yellow "Continue" button in the upper middle, "Save and Exit" is the 4th button
+        val m = BooleanArray(w * h)
+        val y0 = (h * 0.28f).toInt()
+        val y1 = (h * 0.46f).toInt()
+        for (y in y0 until y1) {
+            for (x in 0 until w) {
+                val c = px[y * w + x]
+                val r = (c shr 16) and 255
+                val g = (c shr 8) and 255
+                val b = c and 255
+                m[y * w + x] = r > 225 && g > 185 && g < 245 && b < 165 && (r - b) > 90
+            }
+        }
+        val closed = close(m, w, h, 3)
+        for (c in components(closed, w, h)) {
+            if (c.w > w * 0.40f && c.w < w * 0.75f && c.h > h * 0.03f && c.h < h * 0.09f &&
+                c.w.toFloat() / c.h > 3.2f && c.area > 0.5f * c.w * c.h
+            ) {
+                return Screen(false, false, true, c.x + c.w / 2f, c.y + c.h / 2f + 0.2373f * h)
+            }
+        }
+        return Screen(false, false, false, 0f, 0f)
+    }
+
     /** Box-average downscale of a full-size ARGB pixel array. */
     fun downscale(full: IntArray, fw: Int, fh: Int, tw: Int, th: Int): IntArray {
         val out = IntArray(tw * th)
