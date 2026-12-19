@@ -28,8 +28,8 @@ class PairService : AccessibilityService() {
     companion object {
         @Volatile
         var instance: PairService? = null
-        private const val MIN_INTERVAL_MS = 330L   // Android limits screenshots to about 3 per second
-        private const val RETRY_MS = 1300L         // board still there this long after a tap -> tap again
+        private const val MIN_INTERVAL_MS = 335L   // Android limits screenshots to about 3 per second
+        private const val RETRY_MS = 900L         // board still there this long after a tap -> tap again
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -38,6 +38,7 @@ class PairService : AccessibilityService() {
 
     private var windowManager: WindowManager? = null
     private var bubble: TextView? = null
+    private var awakeView: View? = null
 
     @Volatile
     private var running = false
@@ -171,6 +172,39 @@ class PairService : AccessibilityService() {
         wm.addView(tv, lp)
     }
 
+    /** Invisible 1px window with FLAG_KEEP_SCREEN_ON: the screen never sleeps while the bot is ON. */
+    private fun keepAwake(on: Boolean) {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        if (on) {
+            if (awakeView != null) return
+            val v = View(this)
+            val lp = WindowManager.LayoutParams(
+                1,
+                1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                PixelFormat.TRANSLUCENT
+            )
+            lp.gravity = Gravity.TOP or Gravity.START
+            try {
+                wm.addView(v, lp)
+                awakeView = v
+            } catch (e: Exception) {
+            }
+        } else {
+            val v = awakeView
+            awakeView = null
+            if (v != null) {
+                try {
+                    wm.removeView(v)
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
     private fun removeBubble() {
         val v = bubble
         bubble = null
@@ -221,6 +255,7 @@ class PairService : AccessibilityService() {
         lastBtnTime = 0L
         status = ""
         running = true
+        keepAwake(true)
         paintBubble()
         main.removeCallbacks(tick)
         main.post(tick)
@@ -228,6 +263,7 @@ class PairService : AccessibilityService() {
 
     private fun stopBot() {
         running = false
+        keepAwake(false)
         main.removeCallbacks(tick)
         paintBubble()
     }
@@ -242,7 +278,7 @@ class PairService : AccessibilityService() {
                 captureStart = now
                 capture()
             }
-            main.postDelayed(this, 60L)
+            main.postDelayed(this, 20L)
         }
     }
 
@@ -351,7 +387,7 @@ class PairService : AccessibilityService() {
         candSig = null
         btnSeen++
         setStatus("btn")
-        if (now - lastBtnTime < 1500L) return
+        if (now - lastBtnTime < 900L) return
         val big = f.x2 >= Detector.W * 0.55f
         if (!big && btnSeen < 2) return
         btnSeen = 0
@@ -367,8 +403,8 @@ class PairService : AccessibilityService() {
         val p2 = Path()
         p2.moveTo(x2, y2)
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 50L))
-            .addStroke(GestureDescription.StrokeDescription(p2, 160L, 50L))
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 30L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 100L, 30L))
             .build()
         main.post { dispatchGesture(g, null, null) }
     }
@@ -377,7 +413,7 @@ class PairService : AccessibilityService() {
         val p = Path()
         p.moveTo(x, y)
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0L, 50L))
+            .addStroke(GestureDescription.StrokeDescription(p, 0L, 30L))
             .build()
         main.post { dispatchGesture(g, null, null) }
     }

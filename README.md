@@ -12,3 +12,8 @@ Android 11+ (API 30).
 
 ## Use
 Bot ON/OFF and bubble show/hide switches are in the app. Bubble: tap = ON/OFF, drag = move, long press = hide.
+
+## Changes
+- Handles several identical pairs on screen ("2 pairs remaining"): taps the most certain one, then the next.
+- Faster: shorter waits, quicker polling, shorter taps (screenshots are capped by Android at ~3/sec).
+- Screen stays on while the bot is ON (invisible 1px overlay with keep-screen-on; no extra permission).

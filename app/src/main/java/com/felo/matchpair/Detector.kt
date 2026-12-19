@@ -111,10 +111,8 @@ object Detector {
             ds.add(Array(9) { k -> descriptor(px, w, h, t, (k % 3) - 1, (k / 3) - 1) })
         }
 
-        var best = Float.MAX_VALUE
-        var second = Float.MAX_VALUE
-        var bi = -1
-        var bj = -1
+        // distance between every two tiles (best of the 9 shifted descriptors)
+        val dm = FloatArray(n * n) { Float.MAX_VALUE }
         for (i in 0 until n) {
             for (j in i + 1 until n) {
                 var d = Float.MAX_VALUE
@@ -122,21 +120,49 @@ object Detector {
                     val v = rms(ds[i][4], ds[j][k])
                     if (v < d) d = v
                 }
-                if (d < best) {
-                    second = best
-                    best = d
-                    bi = i
-                    bj = j
-                } else if (d < second) {
-                    second = d
-                }
+                dm[i * n + j] = d
+                dm[j * n + i] = d
             }
         }
-        if (bi < 0) return null
-        val ratio = if (second > 0f) best / second else 1f
-        val confident = best < 18f && ratio < 0.5f
-        if (!confident) return Found(UNSURE, 0f, 0f, 0f, 0f, "", FloatArray(0), false, n)
-        val immediate = best < 12f && ratio < 0.4f && second > 18f
+        // nearest neighbour of every tile
+        val nn = IntArray(n)
+        for (i in 0 until n) {
+            var bd = Float.MAX_VALUE
+            var bn = -1
+            for (j in 0 until n) {
+                if (j != i && dm[i * n + j] < bd) {
+                    bd = dm[i * n + j]
+                    bn = j
+                }
+            }
+            nn[i] = bn
+        }
+        // A pair = two tiles that are each other's nearest neighbour, very similar, and clearly
+        // different from every other tile. Several pairs may be on screen ("2 pairs remaining"):
+        // take the most certain one, the others come next round.
+        var best = Float.MAX_VALUE
+        var other = Float.MAX_VALUE
+        var bi = -1
+        var bj = -1
+        for (i in 0 until n) {
+            val j = nn[i]
+            if (j <= i || nn[j] != i) continue
+            val d = dm[i * n + j]
+            if (d >= 18f) continue
+            var o = Float.MAX_VALUE
+            for (k in 0 until n) {
+                if (k == i || k == j) continue
+                o = min(o, min(dm[i * n + k], dm[j * n + k]))
+            }
+            if (d < 0.5f * o && d < best) {
+                best = d
+                other = o
+                bi = i
+                bj = j
+            }
+        }
+        if (bi < 0) return Found(UNSURE, 0f, 0f, 0f, 0f, "", FloatArray(0), false, n)
+        val immediate = best < 15f && other > 20f
 
         val a = tiles[bi]
         val b = tiles[bj]
